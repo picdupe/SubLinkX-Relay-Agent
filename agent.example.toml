@@ -1,0 +1,21 @@
+[agent]
+# Leave unset on first setup; the server returns the ID during enrollment.
+# id = "relay-xxxxxxxxxxxxxxxxxxxxxxxx"
+server_url = "https://panel.example.com/"
+# Development only: set true to permit plain HTTP. This sends the Agent token
+# without TLS encryption and must not be enabled on untrusted networks.
+allow_insecure_http = false
+token_file = "/etc/sublinkx-agent/token"
+heartbeat_interval = 30
+poll_timeout = 25
+
+[haproxy]
+binary = "/usr/sbin/haproxy"
+main_config = "/etc/haproxy/haproxy.cfg"
+managed_config = "/etc/haproxy/sublinkx/relay.cfg"
+service_name = "haproxy"
+
+[system]
+service_manager = "auto"
+state_file = "/var/lib/sublinkx-agent/state.json"
+backup_dir = "/var/lib/sublinkx-agent/backups"

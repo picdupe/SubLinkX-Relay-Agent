@@ -1,0 +1,9 @@
+/target/
+/agent.toml
+/token
+/token.*
+/.env
+/.env.*
+!/.env.example
+*.log
+*.bak

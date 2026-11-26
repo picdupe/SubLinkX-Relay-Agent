@@ -1,0 +1,19 @@
+[Unit]
+Description=SublinkX HAProxy Relay Agent
+After=network-online.target haproxy.service firewalld.service nftables.service ufw.service netfilter-persistent.service
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/sbin/sublinkx-relay-agent /etc/sublinkx-agent/agent.toml
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+
+name="SublinkX HAProxy Relay Agent"
+command="/usr/sbin/sublinkx-relay-agent"
+command_args="/etc/sublinkx-agent/agent.toml"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/sublinkx-relay-agent.log"
+error_log="/var/log/sublinkx-relay-agent.log"
+
+depend() {
+	need net
+	after haproxy firewalld nftables iptables ufw
+}
