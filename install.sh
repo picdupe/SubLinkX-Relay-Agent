@@ -16,6 +16,7 @@ HAPROXY_SERVICE="haproxy"
 SERVICE_MANAGER="auto"
 ALLOW_HTTP=0
 INSTALL_AGENT=0
+AGENT_BINARY_SOURCE="prebuilt"
 REPO_URL="https://github.com/picdupe/SubLinkX-Relay-Agent/archive/refs/heads/main.tar.gz"
 SOURCE_INSTALL_DIR="/usr/local/src/sublinkx-relay-agent"
 ORIGINAL_ARGS=("$@")
@@ -37,6 +38,7 @@ Remote install:
 
 Options:
   --allow-http             Permit plain HTTP for isolated development networks only
+  --binary-source MODE     Agent binary source: compile or prebuilt
   --manager auto|systemd|openrc
   --haproxy-bin PATH
   --main-config PATH
@@ -77,10 +79,12 @@ install_missing_dependencies() {
   else
     command -v haproxy >/dev/null 2>&1 || need_haproxy=1
   fi
-  if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+  if [[ "$AGENT_BINARY_SOURCE" == "compile" ]] && { ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; }; then
     need_cargo=1
   fi
-  command -v cc >/dev/null 2>&1 || need_compiler=1
+  if [[ "$AGENT_BINARY_SOURCE" == "compile" ]]; then
+    command -v cc >/dev/null 2>&1 || need_compiler=1
+  fi
   if ! command -v update-ca-trust >/dev/null 2>&1 && ! command -v update-ca-certificates >/dev/null 2>&1; then
     need_ca_certificates=1
   fi
@@ -165,7 +169,7 @@ install_missing_dependencies() {
       emerge --noreplace "${packages[@]}"
       ;;
     *)
-      fail "unsupported distribution for automatic dependency installation (ID=$distro_id ID_LIKE=$distro_like); install haproxy, rust/cargo, and a C compiler manually"
+      fail "unsupported distribution for automatic dependency installation (ID=$distro_id ID_LIKE=$distro_like); install HAProxy and required runtime tools manually"
       ;;
   esac
 }
@@ -225,6 +229,14 @@ while (($#)); do
       INSTALL_AGENT=1
       shift
       ;;
+    --binary-source)
+      (($# >= 2)) || fail "--binary-source requires compile or prebuilt"
+      case "$2" in
+        compile|prebuilt) AGENT_BINARY_SOURCE="$2" ;;
+        *) fail "--binary-source must be compile or prebuilt" ;;
+      esac
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -281,8 +293,6 @@ if (( ! INSTALL_AGENT )); then
 fi
 
 configure_selinux
-command -v cargo >/dev/null 2>&1 || fail "Rust Cargo is unavailable after dependency installation"
-command -v rustc >/dev/null 2>&1 || fail "Rust compiler is unavailable after dependency installation"
 if [[ -z "$HAPROXY_BIN" ]]; then
   HAPROXY_BIN="$(command -v haproxy 2>/dev/null || true)"
   [[ -n "$HAPROXY_BIN" ]] || HAPROXY_BIN="/usr/sbin/haproxy"
@@ -346,10 +356,36 @@ fi
 [[ ${#AGENT_TOKEN} -ge 32 ]] || fail "the Agent token is missing or too short"
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
-printf 'Building SublinkX Relay Agent...\n'
-cargo build --release
-AGENT_BUILD="$(pwd)/target/release/sublinkx-relay-agent"
-[[ -x "$AGENT_BUILD" ]] || fail "Agent build did not produce $AGENT_BUILD"
+if [[ "$AGENT_BINARY_SOURCE" == "compile" ]]; then
+  printf 'Building SublinkX Relay Agent on this server...\n'
+  cargo build --release
+  AGENT_BUILD="$(pwd)/target/release/sublinkx-relay-agent"
+  [[ -x "$AGENT_BUILD" ]] || fail "Agent build did not produce $AGENT_BUILD"
+else
+  case "$(uname -m)" in
+    x86_64|amd64) PREBUILT_ASSET="sublinkx-relay-agent-linux-x86_64-musl" ;;
+    aarch64|arm64) PREBUILT_ASSET="sublinkx-relay-agent-linux-aarch64-musl" ;;
+    *) fail "no prebuilt Agent is available for $(uname -m); choose compile or use a supported architecture" ;;
+  esac
+  command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || fail "curl or wget is required to download the prebuilt Agent"
+  command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required to verify the prebuilt Agent"
+  AGENT_DOWNLOAD_DIR="$(mktemp -d)"
+  trap 'rm -rf -- "$AGENT_DOWNLOAD_DIR"' EXIT
+  AGENT_BUILD="${AGENT_DOWNLOAD_DIR}/${PREBUILT_ASSET}"
+  RELEASE_URL="https://github.com/picdupe/SubLinkX-Relay-Agent/releases/latest/download"
+  for download_item in "$PREBUILT_ASSET" "${PREBUILT_ASSET}.sha256"; do
+    if command -v curl >/dev/null 2>&1; then
+      curl -fL --retry 3 "${RELEASE_URL}/${download_item}" -o "${AGENT_DOWNLOAD_DIR}/${download_item}"
+    else
+      wget -O "${AGENT_DOWNLOAD_DIR}/${download_item}" "${RELEASE_URL}/${download_item}"
+    fi
+  done
+  expected_checksum="$(awk 'NR == 1 {print $1}' "${AGENT_DOWNLOAD_DIR}/${PREBUILT_ASSET}.sha256")"
+  actual_checksum="$(sha256sum "$AGENT_BUILD" | awk '{print $1}')"
+  [[ -n "$expected_checksum" && "$actual_checksum" == "$expected_checksum" ]] || fail "prebuilt Agent checksum verification failed"
+  chmod 0755 "$AGENT_BUILD"
+  printf 'Downloaded and verified prebuilt SublinkX Relay Agent.\n'
+fi
 
 case "$SERVICE_MANAGER" in
   systemd)

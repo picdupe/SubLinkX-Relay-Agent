@@ -1,0 +1,55 @@
+name: Build prebuilt Relay Agent
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }} (musl)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            arch: x86_64
+          - target: aarch64-unknown-linux-musl
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cross
+        run: cargo install cross --locked
+      - name: Build static Agent binary
+        run: cross build --release --locked --target "${{ matrix.target }}"
+      - name: Prepare release files
+        run: |
+          asset="sublinkx-relay-agent-linux-${{ matrix.arch }}-musl"
+          cp "target/${{ matrix.target }}/release/sublinkx-relay-agent" "$asset"
+          chmod 0755 "$asset"
+          sha256sum "$asset" > "$asset.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-${{ matrix.arch }}
+          path: |
+            sublinkx-relay-agent-linux-${{ matrix.arch }}-musl
+            sublinkx-relay-agent-linux-${{ matrix.arch }}-musl.sha256
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: agent-*
+          merge-multiple: true
+          path: release-assets
+      - name: Publish GitHub release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release-assets/* --generate-notes

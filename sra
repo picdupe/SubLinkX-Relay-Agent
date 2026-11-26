@@ -56,7 +56,13 @@ refresh_source() {
     error "curl or wget is required to update Agent source"
     return 1
   }
-  local staging archive backup
+  local staging archive backup old_backup
+  # Reclaim disk space before downloading anything. A failed compile can leave
+  # a partial target tree in either the active source or a retained backup.
+  for old_backup in "$SOURCE_DIR" "${SOURCE_DIR}".backup.*; do
+    [[ -d "$old_backup/target" ]] || continue
+    rm -rf -- "$old_backup/target" || { error "could not remove stale build output: $old_backup/target"; return 1; }
+  done
   staging="$(mktemp -d "${SOURCE_DIR}.download.XXXXXX")" || return 1
   archive="$(mktemp "${SOURCE_DIR}.archive.XXXXXX")" || { rmdir "$staging"; return 1; }
   if command -v curl >/dev/null 2>&1; then
@@ -87,6 +93,19 @@ refresh_source() {
     return 1
   fi
   printf 'Updated Agent source from GitHub. Previous source backup: %s\n' "$backup"
+}
+
+choose_binary_source() {
+  local choice
+  printf '\nAgent installation method:\n'
+  printf '  1. Compile on this server (requires disk space and Rust build tools)\n'
+  printf '  2. Download a prebuilt Agent (recommended for small disks)\n'
+  read -r -p 'Choose [1-2, default 2]: ' choice
+  case "$choice" in
+    1) BINARY_SOURCE="compile" ;;
+    ''|2) BINARY_SOURCE="prebuilt" ;;
+    *) error "choose 1 or 2"; return 1 ;;
+  esac
 }
 
 service_status() {
@@ -180,15 +199,49 @@ show_logs() {
 }
 
 update_agent() {
+  choose_binary_source || return 1
   refresh_source || return 1
   load_source_dir || return 1
-  command -v cargo >/dev/null 2>&1 || { error "Cargo is required to update the Agent"; return 1; }
   local service_unit_target="" service_unit_backup="" service_unit_changed=0
-  printf 'Building the Agent from %s ...\n' "$SOURCE_DIR"
-  (cd "$SOURCE_DIR" && cargo build --release) || return 1
-  local candidate="${SOURCE_DIR}/target/release/sublinkx-relay-agent"
+  local download_dir="" candidate="" asset="" release_url="" expected_checksum="" actual_checksum="" download_item=""
+  if [[ "$BINARY_SOURCE" == "compile" ]]; then
+    command -v cargo >/dev/null 2>&1 || { error "Cargo is required; install Rust/Cargo or choose the prebuilt Agent"; return 1; }
+    printf 'Building the Agent from %s ...\n' "$SOURCE_DIR"
+    (cd "$SOURCE_DIR" && cargo build --release --locked) || return 1
+    candidate="${SOURCE_DIR}/target/release/sublinkx-relay-agent"
+  else
+    case "$(uname -m)" in
+      x86_64|amd64) asset="sublinkx-relay-agent-linux-x86_64-musl" ;;
+      aarch64|arm64) asset="sublinkx-relay-agent-linux-aarch64-musl" ;;
+      *) error "no prebuilt Agent is available for $(uname -m); choose compile or use a supported architecture"; return 1 ;;
+    esac
+    command -v sha256sum >/dev/null 2>&1 || { error "sha256sum is required to verify the downloaded Agent"; return 1; }
+    download_dir="$(mktemp -d)" || return 1
+    candidate="${download_dir}/${asset}"
+    release_url="https://github.com/picdupe/SubLinkX-Relay-Agent/releases/latest/download"
+    for download_item in "$asset" "${asset}.sha256"; do
+      if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 3 "${release_url}/${download_item}" -o "${download_dir}/${download_item}" || { rm -rf -- "$download_dir"; return 1; }
+      elif command -v wget >/dev/null 2>&1; then
+        wget -O "${download_dir}/${download_item}" "${release_url}/${download_item}" || { rm -rf -- "$download_dir"; return 1; }
+      else
+        rm -rf -- "$download_dir"
+        error "curl or wget is required to download the prebuilt Agent"
+        return 1
+      fi
+    done
+    expected_checksum="$(awk 'NR == 1 {print $1}' "${download_dir}/${asset}.sha256")"
+    actual_checksum="$(sha256sum "$candidate" | awk '{print $1}')"
+    if [[ -z "$expected_checksum" || "$actual_checksum" != "$expected_checksum" ]]; then
+      rm -rf -- "$download_dir"
+      error "prebuilt Agent checksum verification failed"
+      return 1
+    fi
+    chmod 0755 "$candidate"
+    printf 'Downloaded and verified prebuilt Agent.\n'
+  fi
   local backup="${BACKUP_DIR}/sublinkx-relay-agent.$(date -u +%Y%m%dT%H%M%SZ).bak"
-  [[ -x "$candidate" ]] || { error "release binary was not produced"; return 1; }
+  [[ -x "$candidate" ]] || { [[ -z "$download_dir" ]] || rm -rf -- "$download_dir"; error "Agent binary was not produced"; return 1; }
   install -d -m 0750 "$BACKUP_DIR"
   [[ ! -x "$AGENT_BIN" ]] || cp -p "$AGENT_BIN" "$backup"
   case "$SERVICE_MANAGER" in
@@ -232,10 +285,12 @@ update_agent() {
       restart_count="$(systemctl show -p NRestarts --value "$AGENT_SERVICE" 2>/dev/null || printf '0')"
       if [[ "$active_state" == "active" && "$restart_count" =~ ^[0-9]+$ && "$restart_count" -eq 0 ]]; then
         printf 'Agent updated and running. Previous binary backup: %s\n' "$backup"
+        [[ -z "$download_dir" ]] || rm -rf -- "$download_dir"
         return 0
       fi
     elif rc-service "$AGENT_SERVICE" status >/dev/null 2>&1; then
       printf 'Agent updated and running. Previous binary backup: %s\n' "$backup"
+      [[ -z "$download_dir" ]] || rm -rf -- "$download_dir"
       return 0
     fi
   fi
@@ -261,6 +316,7 @@ update_agent() {
   elif [[ -f /var/log/sublinkx-relay-agent.log ]]; then
     tail -n 40 /var/log/sublinkx-relay-agent.log >&2 || true
   fi
+  [[ -z "$download_dir" ]] || rm -rf -- "$download_dir"
   return 1
 }
 
@@ -277,7 +333,8 @@ update_menu() {
 
 do_install() {
   load_source_dir || return 1
-  local -a installer_args=(--install-agent)
+  choose_binary_source || return 1
+  local -a installer_args=(--install-agent --binary-source "$BINARY_SOURCE")
   local allow_http="n"
   read -r -p 'Allow plain HTTP for an isolated development network? [y/N] ' allow_http
   if [[ "$allow_http" == "y" || "$allow_http" == "Y" || "$allow_http" == "yes" || "$allow_http" == "YES" ]]; then
