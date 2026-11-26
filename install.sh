@@ -240,7 +240,8 @@ done
 
 # A curl|bash invocation has no source tree beside the script. Fetch a persistent
 # checkout so sra can install/update the Agent later without relying on a temp dir.
-SCRIPT_SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_SOURCE="${BASH_SOURCE[0]:-$0}"
+SCRIPT_SOURCE_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd)"
 if [[ ! -f "${SCRIPT_SOURCE_DIR}/Cargo.toml" || ! -f "${SCRIPT_SOURCE_DIR}/sra" ]]; then
   command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || fail "curl or wget is required to download the Relay Agent source"
   command -v tar >/dev/null 2>&1 || fail "tar is required to extract the Relay Agent source"
