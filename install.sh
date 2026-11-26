@@ -311,11 +311,19 @@ if [[ ! -x "$HAPROXY_BIN" ]]; then
 fi
 [[ -f "$MAIN_CONFIG" ]] || fail "HAProxy main config was not found: $MAIN_CONFIG"
 
-if [[ -r /dev/tty && -t /dev/tty ]]; then
+if [[ -t 0 ]]; then
   if ((ALLOW_HTTP)); then
-  read -r -p "SublinkX management URL (https:// or development-only http://): " SERVER_URL </dev/tty
+    read -r -p "SublinkX management URL (https:// or development-only http://): " SERVER_URL
   else
-  read -r -p "SublinkX management HTTPS URL: " SERVER_URL </dev/tty
+    read -r -p "SublinkX management HTTPS URL: " SERVER_URL
+  fi
+  read -r -s -p "One-time Agent token: " AGENT_TOKEN
+  printf '\n'
+elif [[ -r /dev/tty && -t /dev/tty ]]; then
+  if ((ALLOW_HTTP)); then
+    read -r -p "SublinkX management URL (https:// or development-only http://): " SERVER_URL </dev/tty
+  else
+    read -r -p "SublinkX management HTTPS URL: " SERVER_URL </dev/tty
   fi
   read -r -s -p "One-time Agent token: " AGENT_TOKEN </dev/tty
   printf '\n'
