@@ -38,7 +38,7 @@ latest_backup() {
 }
 
 [[ "$(uname -s)" == "Linux" ]] || fail "this uninstaller supports Linux only"
-[[ "${EUID}" -eq 0 ]] || fail "run as root, for example: sudo bash uninstall.sh"
+[[ "${EUID}" -eq 0 ]] || fail "run as root: bash uninstall.sh (or sudo bash uninstall.sh when sudo is installed)"
 
 if [[ -r "$CONFIG_FILE" ]]; then
   SERVICE_MANAGER="$(read_config_value service_manager)"

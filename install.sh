@@ -28,6 +28,10 @@ Install HAProxy, Rust build tools, and the sra management command. Agent setup
 is started later from the sra menu. Use --install-agent only from that menu.
 
 Remote install:
+  # Run directly when logged in as root (common on Alpine):
+  curl -fsSL https://raw.githubusercontent.com/picdupe/SubLinkX-Relay-Agent/main/install.sh | bash
+  wget -qO- https://raw.githubusercontent.com/picdupe/SubLinkX-Relay-Agent/main/install.sh | bash
+  # Non-root account with sudo installed:
   curl -fsSL https://raw.githubusercontent.com/picdupe/SubLinkX-Relay-Agent/main/install.sh | sudo bash
   wget -qO- https://raw.githubusercontent.com/picdupe/SubLinkX-Relay-Agent/main/install.sh | sudo bash
 
@@ -232,7 +236,7 @@ while (($#)); do
 done
 
 [[ "$(uname -s)" == "Linux" ]] || fail "this installer supports Linux only"
-[[ "${EUID}" -eq 0 ]] || fail "run as root, for example: sudo bash install.sh"
+[[ "${EUID}" -eq 0 ]] || fail "run as root: bash install.sh (or sudo bash install.sh when sudo is installed)"
 
 # A curl|bash invocation has no source tree beside the script. Fetch a persistent
 # checkout so sra can install/update the Agent later without relying on a temp dir.

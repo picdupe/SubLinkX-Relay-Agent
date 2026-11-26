@@ -321,7 +321,7 @@ run_action() {
   esac
 }
 
-[[ "${EUID}" -eq 0 ]] || { error "run as root, for example: sudo sra"; exit 1; }
+[[ "${EUID}" -eq 0 ]] || { error "run as root: sra (or sudo sra when sudo is installed)"; exit 1; }
 detect_manager || exit 1
 if [[ -r "$SOURCE_DIR_FILE" ]]; then
   IFS= read -r SOURCE_DIR < "$SOURCE_DIR_FILE" || true
