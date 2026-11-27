@@ -7,7 +7,7 @@ server_url = "https://panel.example.com/"
 allow_insecure_http = false
 token_file = "/etc/sublinkx-agent/token"
 heartbeat_interval = 30
-poll_timeout = 25
+poll_timeout = 10
 
 [haproxy]
 binary = "/usr/sbin/haproxy"

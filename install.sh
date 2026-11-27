@@ -425,7 +425,7 @@ server_url = "$SERVER_URL"
 allow_insecure_http = $([[ "$SERVER_URL" == http://* ]] && printf true || printf false)
 token_file = "$TOKEN_FILE"
 heartbeat_interval = 30
-poll_timeout = 25
+poll_timeout = 10
 
 [haproxy]
 binary = "$HAPROXY_BIN"

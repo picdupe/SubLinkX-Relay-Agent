@@ -46,7 +46,7 @@ fn default_heartbeat() -> u64 {
     30
 }
 fn default_poll() -> u64 {
-    25
+    10
 }
 fn default_service() -> String {
     "haproxy".into()
