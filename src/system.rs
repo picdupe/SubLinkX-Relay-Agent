@@ -419,13 +419,6 @@ fn install_openrc_options(settings: &Settings) -> Result<()> {
     let init = fs::read_to_string(&init_path)
         .with_context(|| format!("read OpenRC script {}", init_path.display()))?;
     let mut conf = fs::read_to_string(&conf_path).unwrap_or_default();
-    let variable = if init.contains("${EXTRAOPTS}") || init.contains("$EXTRAOPTS") {
-        "EXTRAOPTS"
-    } else if init.contains("${OPTIONS}") || init.contains("$OPTIONS") {
-        "OPTIONS"
-    } else {
-        bail!("OpenRC script does not expose EXTRAOPTS or OPTIONS; refusing to rewrite an unknown init script");
-    };
     let managed = settings.haproxy.managed_config.to_string_lossy();
     if !managed
         .chars()
@@ -434,12 +427,162 @@ fn install_openrc_options(settings: &Settings) -> Result<()> {
         bail!("managed config path contains characters unsupported by the OpenRC service adapter");
     }
     let marker = format!("# SublinkX managed config: {managed}");
+
+    let variable = if init.contains("${EXTRAOPTS}") || init.contains("$EXTRAOPTS") {
+        Some("EXTRAOPTS")
+    } else if init.contains("${OPTIONS}") || init.contains("$OPTIONS") {
+        Some("OPTIONS")
+    } else {
+        None
+    };
+    if let Some(variable) = variable {
+        if !conf.contains(&marker) {
+            conf.push_str(&format!(
+                "\n{marker}\n{variable}=\"${{{variable}:-}} -f {managed}\"\n"
+            ));
+        }
+        return install_service_file(settings, Manager::OpenRc, &conf_path, conf.as_bytes());
+    }
+
+    let patched_init = patch_alpine_haproxy_init(&init, &managed)?;
     if !conf.contains(&marker) {
         conf.push_str(&format!(
-            "\n{marker}\n{variable}=\"${{{variable}:-}} -f {managed}\"\n"
+            "\n{marker}\nSUBLINKX_RELAY_CONFIG=\"{managed}\"\n"
         ));
     }
-    install_service_file(settings, Manager::OpenRc, &conf_path, conf.as_bytes())
+    install_openrc_service_files(
+        settings,
+        &init_path,
+        patched_init.as_bytes(),
+        &conf_path,
+        conf.as_bytes(),
+    )
+}
+
+fn patch_alpine_haproxy_init(init: &str, managed: &str) -> Result<String> {
+    const ADAPTER_MARKER: &str = "# SublinkX managed HAProxy config adapter";
+    const CONFIG_ARGUMENT: &str = "-f \"${CONF}\"";
+    const MANAGED_ARGUMENT: &str = "-f \"${SUBLINKX_RELAY_CONFIG}\"";
+
+    if init.contains(ADAPTER_MARKER) {
+        if init.matches(MANAGED_ARGUMENT).count() == 3 {
+            return Ok(init.to_owned());
+        }
+        bail!(
+            "Alpine HAProxy init script contains a partial SublinkX adapter; refusing to modify it"
+        );
+    }
+
+    let is_alpine_haproxy = init.contains("command=/usr/sbin/haproxy")
+        && init.contains("start-stop-daemon")
+        && init.contains("checkconfig() {")
+        && init.contains("start() {")
+        && init.contains("reload() {");
+    if !is_alpine_haproxy {
+        bail!("OpenRC script does not expose EXTRAOPTS or OPTIONS and is not a recognized Alpine HAProxy init script");
+    }
+
+    let mut checkconfig_commands = 0;
+    let mut start_commands = 0;
+    let mut reload_commands = 0;
+    let mut patched = String::with_capacity(init.len() + MANAGED_ARGUMENT.len() * 3);
+    for line in init.split_inclusive('\n') {
+        let is_checkconfig = line.contains("$command -q -c") && line.contains(CONFIG_ARGUMENT);
+        let is_start = line.contains("--start --") && line.contains(CONFIG_ARGUMENT);
+        let is_reload = line.contains("$command -D")
+            && line.contains("-sf $(cat \"${PIDFILE}\")")
+            && line.contains(CONFIG_ARGUMENT);
+        if is_checkconfig || is_start || is_reload {
+            let replaced = line.replacen(
+                CONFIG_ARGUMENT,
+                &format!("{CONFIG_ARGUMENT} {MANAGED_ARGUMENT}"),
+                1,
+            );
+            patched.push_str(&replaced);
+            if is_checkconfig {
+                checkconfig_commands += 1;
+            }
+            if is_start {
+                start_commands += 1;
+            }
+            if is_reload {
+                reload_commands += 1;
+            }
+        } else {
+            patched.push_str(line);
+        }
+    }
+    if (checkconfig_commands, start_commands, reload_commands) != (1, 1, 1) {
+        bail!("recognized Alpine HAProxy init script does not have the expected check, start, and reload commands");
+    }
+    let marker_position = patched
+        .find("checkconfig() {")
+        .context("recognized Alpine HAProxy init script has no checkconfig function")?;
+    patched.insert_str(marker_position, &format!("{ADAPTER_MARKER}: {managed}\n"));
+    Ok(patched)
+}
+
+fn install_openrc_service_files(
+    settings: &Settings,
+    init_path: &Path,
+    init_contents: &[u8],
+    conf_path: &Path,
+    conf_contents: &[u8],
+) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::create_dir_all(&settings.system.backup_dir).context("create service backup directory")?;
+    let original_init = fs::read(init_path)
+        .with_context(|| format!("read OpenRC script {}", init_path.display()))?;
+    let original_conf = fs::read(conf_path).ok();
+    let init_mode = fs::metadata(init_path)
+        .with_context(|| format!("inspect OpenRC script {}", init_path.display()))?
+        .permissions()
+        .mode()
+        & 0o7777;
+
+    backup_existing(init_path, &settings.system.backup_dir)?;
+    backup_existing(conf_path, &settings.system.backup_dir)?;
+    let write_result = atomic_write(init_path, init_contents, init_mode)
+        .and_then(|_| atomic_write(conf_path, conf_contents, 0o644));
+    if let Err(error) = write_result {
+        restore_openrc_file(init_path, Some(&original_init), init_mode);
+        restore_openrc_file(conf_path, original_conf.as_deref(), 0o644);
+        return Err(error).context("write managed OpenRC HAProxy configuration");
+    }
+
+    let result = (|| {
+        restart_or_start(Manager::OpenRc, &settings.system)?;
+        if !service_active(Manager::OpenRc, &settings.system)? {
+            bail!("HAProxy OpenRC service did not become active after managed config setup");
+        }
+        if !running_process_loads(settings)? {
+            bail!(
+                "HAProxy is active but its process arguments do not include both configured files"
+            );
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        restore_openrc_file(init_path, Some(&original_init), init_mode);
+        restore_openrc_file(conf_path, original_conf.as_deref(), 0o644);
+        let _ = restart_or_start(Manager::OpenRc, &settings.system);
+        return Err(error).context(
+            "managed HAProxy OpenRC setup failed; prior service files restored where possible",
+        );
+    }
+    Ok(())
+}
+
+fn restore_openrc_file(path: &Path, previous: Option<&[u8]>, mode: u32) {
+    match previous {
+        Some(contents) => {
+            let _ = atomic_write(path, contents, mode);
+        }
+        None => {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 fn install_service_file(
