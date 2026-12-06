@@ -1,4 +1,5 @@
 use anyhow::{bail, Context, Result};
+use socket2::{Domain, Protocol, Socket, Type};
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr, ToSocketAddrs},
@@ -78,7 +79,12 @@ pub fn validate_config(config: &str) -> Result<()> {
 async fn bind_all(routes: &[Route]) -> Result<Vec<Listener>> {
     let mut listeners: Vec<Listener> = Vec::with_capacity(routes.len());
     for route in routes {
-        let socket = match UdpSocket::bind(route.listen).await {
+        let bound = if route.listen.is_ipv6() {
+            bind_ipv6_listener(route.listen)
+        } else {
+            UdpSocket::bind(route.listen).await
+        };
+        let socket = match bound {
             Ok(socket) => Arc::new(socket),
             Err(error) => {
                 for listener in listeners.drain(..) {
@@ -94,6 +100,14 @@ async fn bind_all(routes: &[Route]) -> Result<Vec<Listener>> {
         listeners.push(Listener { stop, task });
     }
     Ok(listeners)
+}
+
+fn bind_ipv6_listener(address: SocketAddr) -> std::io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_only_v6(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&address.into())?;
+    UdpSocket::from_std(socket.into())
 }
 
 async fn run_listener(socket: Arc<UdpSocket>, target: SocketAddr, mut stop: oneshot::Receiver<()>) {
